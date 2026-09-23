@@ -1,47 +1,114 @@
 #!/bin/bash
 
-# Color definitions
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-NC='\033[0m' # No Color
+# Color definitions (disabled when the output is not a terminal)
+if [ -t 1 ]; then
+    # 256-colour codes are used for the diff so the shades stay dark regardless
+    # of how the terminal theme remaps the basic 8 colours.
+    RED='\033[0;31m'
+    GREEN='\033[0;32m'
+    YELLOW='\033[38;5;178m'              # Report text
+    ON_RED='\033[38;5;231;48;5;52m'      # White on dark red: differing character
+    ON_GREEN='\033[38;5;231;48;5;22m'    # White on dark green: matching character
+    NC='\033[0m'                         # No Color
+else
+    RED='' GREEN='' YELLOW='' ON_RED='' ON_GREEN='' NC=''
+fi
+
+usage() {
+    printf '%b\n' "Usage: md5check <hash> <file>"
+}
+
+# Print $1 (the reference hash) character by character, diff style: white on a
+# green background where it matches $2, white on a red background where it
+# differs. Consecutive characters of the same kind share one colored block.
+print_diff() {
+    local reference=$1 other=$2 i len colour current='' out=''
+    len=${#reference}
+    [ "${#other}" -gt "$len" ] && len=${#other}
+    for (( i = 0; i < len; i++ )); do
+        if [ "${reference:i:1}" = "${other:i:1}" ]; then
+            colour=$ON_GREEN
+        else
+            colour=$ON_RED
+        fi
+        if [ "$colour" != "$current" ]; then
+            out+=$colour
+            current=$colour
+        fi
+        out+=${reference:i:1}
+    done
+    [ -n "$current" ] && out+=$NC
+    printf '%b' "$out"
+}
+
+# Count how many positions differ between $1 and $2
+count_diff() {
+    local a=$1 b=$2 i len n=0
+    len=${#a}
+    [ "${#b}" -gt "$len" ] && len=${#b}
+    for (( i = 0; i < len; i++ )); do
+        [ "${a:i:1}" = "${b:i:1}" ] || (( n++ ))
+    done
+    printf '%s' "$n"
+}
+
+is_md5() {
+    [[ "$1" =~ ^[a-fA-F0-9]{32}$ ]]
+}
 
 # Check if both arguments are provided
 if [ "$#" -ne 2 ]; then
-    echo -e "${RED}Missing file or hash in the command.${NC}"
-    echo "Usage: md5check <file> <hash>"
+    printf '%b\n' "${RED}Missing hash or file in the command.${NC}"
+    usage
     exit 1
 fi
 
-# Get the file name and hash from command-line arguments
-file=$1
-expected_hash=$2
+# Get the hash and the file name from command-line arguments (md5sum order)
+expected_hash=$1
+file=$2
 
 # Validate hash format (MD5 should be 32 hexadecimal characters)
-if ! [[ "$expected_hash" =~ ^[a-fA-F0-9]{32}$ ]]; then
-    echo -e "${RED}Error: Invalid MD5 hash format.${NC}"
-    echo "MD5 hash must be 32 hexadecimal characters."
+if ! is_md5 "$expected_hash"; then
+    printf '%b\n' "${RED}Error: Invalid MD5 hash format.${NC}"
+    if is_md5 "$file"; then
+        printf '%b\n' "The arguments look swapped. Did you mean:"
+        printf '%b\n' "  md5check $file $expected_hash"
+    else
+        printf '%b\n' "MD5 hash must be 32 hexadecimal characters."
+        usage
+    fi
     exit 1
 fi
 
 # Check if the file exists
 if [ ! -f "$file" ]; then
-    echo -e "${RED}The file '$file' does not exist.${NC}"
+    printf '%b\n' "${RED}The file '$file' does not exist.${NC}"
     exit 1
 fi
 
 # Get the hash of the file
 computed_hash=$(md5sum "$file" | awk '{print $1}')
 
+# Normalize to lower case so an upper case input is not reported as a mismatch
+expected_hash=${expected_hash,,}
+
 # Compare the hashes
 if [ "$computed_hash" = "$expected_hash" ]; then
-    echo -e "${GREEN}------------${NC}"
-    echo -e "${GREEN}Hashes match${NC}"
-    echo -e "${GREEN}------------${NC}"
-    echo -e "${GREEN}Hash: $computed_hash${NC}"
+    printf '%b\n' "${GREEN}------------${NC}"
+    printf '%b\n' "${GREEN}Hashes match${NC}"
+    printf '%b\n' "${GREEN}------------${NC}"
+    printf '%b\n' "${GREEN}Hash: $computed_hash${NC}"
 else
-    echo -e "${RED}-------------------${NC}"
-    echo -e "${RED}Hashes do not match${NC}"
-    echo -e "${RED}-------------------${NC}"
-    echo -e "${RED}Expected: $expected_hash${NC}"
-    echo -e "${RED}Computed: $computed_hash${NC}"
+    diff_count=$(count_diff "$expected_hash" "$computed_hash")
+    printf '%b\n' "${YELLOW}-------------------${NC}"
+    printf '%b\n' "${YELLOW}Hashes do not match${NC}"
+    printf '%b\n' "${YELLOW}-------------------${NC}"
+    printf '%b' "${YELLOW}Expected: ${NC}"; print_diff "$expected_hash" "$computed_hash"; printf '\n'
+    printf '%b' "${YELLOW}Computed: ${NC}"; print_diff "$computed_hash" "$expected_hash"; printf '\n'
+    if [ "$diff_count" -eq 1 ]; then
+        printf '%b\n' "${YELLOW}1 character differs.${NC}"
+    else
+        printf '%b\n' "${YELLOW}${diff_count} characters differ.${NC}"
+    fi
+    exit 1
 fi
